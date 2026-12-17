@@ -7,6 +7,7 @@
     "build": "next build --turbopack",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --test scripts/test-arima.ts",
     "test:db": "node scripts/test-db.mjs"
   },
   "dependencies": {

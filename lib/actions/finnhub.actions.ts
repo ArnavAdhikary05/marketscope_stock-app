@@ -7,17 +7,65 @@ import { cache } from 'react';
 const FINNHUB_BASE_URL = 'https://finnhub.io/api/v1';
 const NEXT_PUBLIC_FINNHUB_API_KEY = process.env.NEXT_PUBLIC_FINNHUB_API_KEY ?? '';
 
+const memoryCache = new Map<string, { expiresAt: number; data: unknown }>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+
+const POPULAR_STOCK_FALLBACK: Record<string, { name: string; exchange: string }> = {
+  AAPL: { name: 'Apple Inc', exchange: 'NASDAQ' },
+  MSFT: { name: 'Microsoft Corp', exchange: 'NASDAQ' },
+  GOOGL: { name: 'Alphabet Inc', exchange: 'NASDAQ' },
+  AMZN: { name: 'Amazon.com Inc', exchange: 'NASDAQ' },
+  TSLA: { name: 'Tesla Inc', exchange: 'NASDAQ' },
+  META: { name: 'Meta Platforms Inc', exchange: 'NASDAQ' },
+  NVDA: { name: 'NVIDIA Corp', exchange: 'NASDAQ' },
+  NFLX: { name: 'Netflix Inc', exchange: 'NASDAQ' },
+  ORCL: { name: 'Oracle Corp', exchange: 'NYSE' },
+  CRM: { name: 'Salesforce Inc', exchange: 'NYSE' },
+};
+
 async function fetchJSON<T>(url: string, revalidateSeconds?: number): Promise<T> {
+  const now = Date.now();
+  if (revalidateSeconds && revalidateSeconds > 0) {
+    const cached = memoryCache.get(url);
+    if (cached && cached.expiresAt > now) {
+      return cached.data as T;
+    }
+
+    const existingPromise = inFlightRequests.get(url);
+    if (existingPromise) {
+      return (await existingPromise) as T;
+    }
+  }
+
   const options: RequestInit & { next?: { revalidate?: number } } = revalidateSeconds
     ? { cache: 'force-cache', next: { revalidate: revalidateSeconds } }
     : { cache: 'no-store' };
 
-  const res = await fetch(url, options);
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`Fetch failed ${res.status}: ${text}`);
+  const reqPromise = (async () => {
+    const res = await fetch(url, options);
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`Fetch failed ${res.status}: ${text}`);
+    }
+    const json = (await res.json()) as T;
+    if (revalidateSeconds && revalidateSeconds > 0) {
+      memoryCache.set(url, {
+        expiresAt: Date.now() + revalidateSeconds * 1000,
+        data: json,
+      });
+    }
+    return json;
+  })();
+
+  if (revalidateSeconds && revalidateSeconds > 0) {
+    inFlightRequests.set(url, reqPromise);
   }
-  return (await res.json()) as T;
+
+  try {
+    return await reqPromise;
+  } finally {
+    inFlightRequests.delete(url);
+  }
 }
 
 export { fetchJSON };
@@ -109,21 +157,32 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
 
     const trimmed = typeof query === 'string' ? query.trim() : '';
 
-    let results: FinnhubSearchResult[] = [];
+    type Profile2Response = { name?: string; ticker?: string; exchange?: string } | null;
+    type InternalSearchResult = FinnhubSearchResult & { __exchange?: string };
+
+    let results: InternalSearchResult[] = [];
 
     if (!trimmed) {
-      // Fetch top 10 popular symbols' profiles
+      // Fetch top 10 popular symbols' profiles (cached in memory for 1 hour)
       const top = POPULAR_STOCK_SYMBOLS.slice(0, 10);
       const profiles = await Promise.all(
         top.map(async (sym) => {
           try {
             const url = `${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(sym)}&token=${token}`;
-            // Revalidate every hour
-            const profile = await fetchJSON<any>(url, 3600);
-            return { sym, profile } as { sym: string; profile: any };
+            const profile = await fetchJSON<Profile2Response>(url, 3600);
+            return { sym, profile };
           } catch (e) {
-            console.error('Error fetching profile2 for', sym, e);
-            return { sym, profile: null } as { sym: string; profile: any };
+            const msg = e instanceof Error ? e.message : String(e);
+            if (!msg.includes('429')) {
+              console.warn('Profile2 fallback for', sym, msg);
+            }
+            const fb = POPULAR_STOCK_FALLBACK[sym.toUpperCase()];
+            return {
+              sym,
+              profile: fb
+                ? ({ name: fb.name, ticker: sym, exchange: fb.exchange } as Profile2Response)
+                : null,
+            };
           }
         })
       );
@@ -134,19 +193,16 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
           const name: string | undefined = profile?.name || profile?.ticker || undefined;
           const exchange: string | undefined = profile?.exchange || undefined;
           if (!name) return undefined;
-          const r: FinnhubSearchResult = {
+          const r: InternalSearchResult = {
             symbol,
             description: name,
             displaySymbol: symbol,
             type: 'Common Stock',
+            __exchange: exchange,
           };
-          // We don't include exchange in FinnhubSearchResult type, so carry via mapping later using profile
-          // To keep pipeline simple, attach exchange via closure map stage
-          // We'll reconstruct exchange when mapping to final type
-          (r as any).__exchange = exchange; // internal only
           return r;
         })
-        .filter((x): x is FinnhubSearchResult => Boolean(x));
+        .filter((x): x is InternalSearchResult => Boolean(x));
     } else {
       const url = `${FINNHUB_BASE_URL}/search?q=${encodeURIComponent(trimmed)}&token=${token}`;
       const data = await fetchJSON<FinnhubSearchResponse>(url, 1800);
@@ -158,7 +214,7 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
         const upper = (r.symbol || '').toUpperCase();
         const name = r.description || upper;
         const exchangeFromDisplay = (r.displaySymbol as string | undefined) || undefined;
-        const exchangeFromProfile = (r as any).__exchange as string | undefined;
+        const exchangeFromProfile = r.__exchange;
         const exchange = exchangeFromDisplay || exchangeFromProfile || 'US';
         const type = r.type || 'Stock';
         const item: StockWithWatchlistStatus = {

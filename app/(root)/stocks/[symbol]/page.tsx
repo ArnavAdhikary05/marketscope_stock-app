@@ -1,7 +1,9 @@
 import TradingViewWidget from "@/components/TradingViewWidget";
 import WatchlistButton from "@/components/WatchlistButton";
 import TechnicalAnalysis from "@/components/TechnicalAnalysis";
+import StockPrediction from "@/components/StockPrediction";
 import { getStockDetails, getTechnicalSummary } from "@/lib/actions/finnhub.actions";
+import { getStockPrediction } from "@/lib/actions/prediction.actions";
 import { isStockInWatchlist } from "@/lib/actions/watchlist.actions";
 import {
   SYMBOL_INFO_WIDGET_CONFIG,
@@ -14,15 +16,16 @@ import {
 export default async function StockDetails({ params }: StockDetailsPageProps) {
   const { symbol } = await params;
   const upperSymbol = symbol.toUpperCase();
-  const [inWatchlist, stockDetails, technicalSummary] = await Promise.all([
+  const [inWatchlist, stockDetails, technicalSummary, prediction] = await Promise.all([
     isStockInWatchlist(upperSymbol),
     getStockDetails(upperSymbol),
     getTechnicalSummary(upperSymbol),
+    getStockPrediction(upperSymbol),
   ]);
   const scriptUrl = `https://s3.tradingview.com/external-embedding/embed-widget-`;
 
   return (
-    <div className="flex min-h-screen p-4 md:p-6 lg:p-8">
+    <div className="flex flex-col gap-10 min-h-screen p-4 md:p-6 lg:p-8">
       <section className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full">
         {/* Left column */}
         <div className="flex flex-col gap-6">
@@ -72,6 +75,8 @@ export default async function StockDetails({ params }: StockDetailsPageProps) {
           />
         </div>
       </section>
+
+      <StockPrediction prediction={prediction} />
     </div>
   );
 }
