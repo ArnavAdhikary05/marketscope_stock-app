@@ -1,16 +1,24 @@
 import TradingViewWidget from "@/components/TradingViewWidget";
 import WatchlistButton from "@/components/WatchlistButton";
+import TechnicalAnalysis from "@/components/TechnicalAnalysis";
+import { getStockDetails, getTechnicalSummary } from "@/lib/actions/finnhub.actions";
+import { isStockInWatchlist } from "@/lib/actions/watchlist.actions";
 import {
   SYMBOL_INFO_WIDGET_CONFIG,
   CANDLE_CHART_WIDGET_CONFIG,
   BASELINE_WIDGET_CONFIG,
-  TECHNICAL_ANALYSIS_WIDGET_CONFIG,
   COMPANY_PROFILE_WIDGET_CONFIG,
   COMPANY_FINANCIALS_WIDGET_CONFIG,
 } from "@/lib/constants";
 
 export default async function StockDetails({ params }: StockDetailsPageProps) {
   const { symbol } = await params;
+  const upperSymbol = symbol.toUpperCase();
+  const [inWatchlist, stockDetails, technicalSummary] = await Promise.all([
+    isStockInWatchlist(upperSymbol),
+    getStockDetails(upperSymbol),
+    getTechnicalSummary(upperSymbol),
+  ]);
   const scriptUrl = `https://s3.tradingview.com/external-embedding/embed-widget-`;
 
   return (
@@ -42,18 +50,18 @@ export default async function StockDetails({ params }: StockDetailsPageProps) {
         {/* Right column */}
         <div className="flex flex-col gap-6">
           <div className="flex items-center justify-between">
-            <WatchlistButton symbol={symbol.toUpperCase()} company={symbol.toUpperCase()} isInWatchlist={false} />
+            <WatchlistButton
+              symbol={upperSymbol}
+              company={stockDetails.company || upperSymbol}
+              isInWatchlist={inWatchlist}
+            />
           </div>
 
-          <TradingViewWidget
-            scriptUrl={`${scriptUrl}technical-analysis.js`}
-            config={TECHNICAL_ANALYSIS_WIDGET_CONFIG(symbol)}
-            height={400}
-          />
+          <TechnicalAnalysis data={technicalSummary} />
 
           <TradingViewWidget
-            scriptUrl={`${scriptUrl}company-profile.js`}
-            config={COMPANY_PROFILE_WIDGET_CONFIG(symbol)}
+            scriptUrl={`${scriptUrl}symbol-profile.js`}
+            config={COMPANY_PROFILE_WIDGET_CONFIG(upperSymbol)}
             height={440}
           />
 

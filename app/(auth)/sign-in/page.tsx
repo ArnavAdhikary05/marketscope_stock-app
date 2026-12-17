@@ -26,7 +26,14 @@ const SignIn = () => {
     const onSubmit = async (data: SignInFormData) => {
         try {
             const result = await signInWithEmail(data);
-            if(result.success) router.push('/');
+            if(result.success) {
+                router.push('/');
+                router.refresh();
+            } else {
+                toast.error('Sign in failed', {
+                    description: result.error || 'Invalid email or password.'
+                });
+            }
         } catch (e) {
             console.error(e);
             toast.error('Sign in failed', {
@@ -46,7 +53,7 @@ const SignIn = () => {
                     placeholder="contact@jsmastery.com"
                     register={register}
                     error={errors.email}
-                    validation={{ required: 'Email is required', pattern: /^\w+@\w+\.\w+$/ }}
+                    validation={{ required: 'Email is required', pattern: { value: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, message: 'Enter a valid email address' } }}
                 />
 
                 <InputField

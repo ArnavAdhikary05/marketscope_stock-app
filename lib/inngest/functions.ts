@@ -1,10 +1,39 @@
 import {inngest} from "@/lib/inngest/client";
 import {NEWS_SUMMARY_EMAIL_PROMPT, PERSONALIZED_WELCOME_EMAIL_PROMPT} from "@/lib/inngest/prompts";
-import {sendNewsSummaryEmail, sendWelcomeEmail} from "@/lib/nodemailer";
+import {sendNewsSummaryEmail, sendPriceAlertEmail, sendWelcomeEmail} from "@/lib/nodemailer";
 import {getAllUsersForNewsEmail} from "@/lib/actions/user.actions";
 import { getWatchlistSymbolsByEmail } from "@/lib/actions/watchlist.actions";
-import { getNews } from "@/lib/actions/finnhub.actions";
+import { getNews, getStockDetails } from "@/lib/actions/finnhub.actions";
 import { getFormattedTodayDate } from "@/lib/utils";
+import { connectToDatabase } from "@/database/mongoose";
+import { AlertModel } from "@/database/models/alert.model";
+
+const GEMINI_MODEL = 'gemini-flash-lite-latest';
+
+async function generateWithGemini(prompt: string): Promise<string | null> {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return null;
+
+    const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            }),
+        }
+    );
+
+    if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`Gemini API ${res.status}: ${errText}`);
+    }
+
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return typeof text === 'string' && text.trim() ? text.trim() : null;
+}
 
 export const sendSignUpEmail = inngest.createFunction(
     { id: 'sign-up-email' },
@@ -19,23 +48,17 @@ export const sendSignUpEmail = inngest.createFunction(
 
         const prompt = PERSONALIZED_WELCOME_EMAIL_PROMPT.replace('{{userProfile}}', userProfile)
 
-        const response = await step.ai.infer('generate-welcome-intro', {
-            model: step.ai.models.gemini({ model: 'gemini-2.5-flash-lite' }),
-            body: {
-                contents: [
-                    {
-                        role: 'user',
-                        parts: [
-                            { text: prompt }
-                        ]
-                    }]
+        const introText = await step.run('generate-welcome-intro', async () => {
+            try {
+                const generated = await generateWithGemini(prompt);
+                if (generated) return generated;
+            } catch (aiError) {
+                console.warn('Gemini welcome intro generation failed, using fallback text:', aiError);
             }
-        })
+            return 'Thanks for joining Market Scope. You now have the tools to track markets and make smarter moves.';
+        });
 
         await step.run('send-welcome-email', async () => {
-            const part = response.candidates?.[0]?.content?.parts?.[0];
-            const introText = (part && 'text' in part ? part.text : null) ||'Thanks for joining Signalist. You now have the tools to track markets and make smarter moves.'
-
             const { data: { email, name } } = event;
 
             return await sendWelcomeEmail({ email, name, intro: introText });
@@ -80,28 +103,20 @@ export const sendDailyNewsSummary = inngest.createFunction(
             return perUser;
         });
 
-        // Step #3: (placeholder) Summarize news via AI
+        // Step #3: Summarize news via AI
         const userNewsSummaries: { user: UserForNewsEmail; newsContent: string | null }[] = [];
 
         for (const { user, articles } of results) {
-                try {
-                    const prompt = NEWS_SUMMARY_EMAIL_PROMPT.replace('{{newsData}}', JSON.stringify(articles, null, 2));
-
-                    const response = await step.ai.infer(`summarize-news-${user.email}`, {
-                        model: step.ai.models.gemini({ model: 'gemini-2.5-flash-lite' }),
-                        body: {
-                            contents: [{ role: 'user', parts: [{ text:prompt }]}]
-                        }
-                    });
-
-                    const part = response.candidates?.[0]?.content?.parts?.[0];
-                    const newsContent = (part && 'text' in part ? part.text : null) || 'No market news.'
-
-                    userNewsSummaries.push({ user, newsContent });
-                } catch (e) {
-                    console.error('Failed to summarize news for : ', user.email);
-                    userNewsSummaries.push({ user, newsContent: null });
-                }
+                const newsContent = await step.run(`summarize-news-${user.email}`, async () => {
+                    try {
+                        const prompt = NEWS_SUMMARY_EMAIL_PROMPT.replace('{{newsData}}', JSON.stringify(articles, null, 2));
+                        return (await generateWithGemini(prompt)) || 'No market news.';
+                    } catch (e) {
+                        console.error('Failed to summarize news for:', user.email, e);
+                        return null;
+                    }
+                });
+                userNewsSummaries.push({ user, newsContent });
             }
 
         // Step #4: (placeholder) Send the emails
@@ -118,3 +133,76 @@ export const sendDailyNewsSummary = inngest.createFunction(
         return { success: true, message: 'Daily news summary emails sent successfully' }
     }
 )
+
+export const checkPriceAlerts = inngest.createFunction(
+    { id: 'check-price-alerts' },
+    [ { event: 'app/check.price.alerts' }, { cron: '*/15 * * * *' } ],
+    async ({ step }) => {
+        const alertsToTrigger = await step.run('evaluate-alerts', async () => {
+            const mongoose = await connectToDatabase();
+            const db = mongoose.connection.db;
+            if (!db) return [];
+
+            const alerts = await AlertModel.find({}).lean();
+            if (!alerts.length) return [];
+
+            const uniqueSymbols = Array.from(new Set(alerts.map((a) => String(a.symbol).toUpperCase())));
+            const priceMap = new Map<string, number>();
+
+            await Promise.all(
+                uniqueSymbols.map(async (sym) => {
+                    const details = await getStockDetails(sym);
+                    if (details.currentPrice !== undefined) {
+                        priceMap.set(sym, details.currentPrice);
+                    }
+                })
+            );
+
+            const users = await getAllUsersForNewsEmail();
+            const userEmailById = new Map(users.map((u) => [u.id, u.email]));
+
+            const triggered: Array<{
+                email: string;
+                symbol: string;
+                company: string;
+                currentPrice: number;
+                targetPrice: number;
+                alertType: 'upper' | 'lower';
+            }> = [];
+
+            for (const alert of alerts) {
+                const sym = String(alert.symbol).toUpperCase();
+                const currentPrice = priceMap.get(sym);
+                const email = userEmailById.get(String(alert.userId));
+                if (currentPrice === undefined || !email) continue;
+
+                const hit =
+                    (alert.alertType === 'upper' && currentPrice >= alert.threshold) ||
+                    (alert.alertType === 'lower' && currentPrice <= alert.threshold);
+
+                if (hit) {
+                    triggered.push({
+                        email,
+                        symbol: sym,
+                        company: String(alert.company),
+                        currentPrice,
+                        targetPrice: Number(alert.threshold),
+                        alertType: alert.alertType,
+                    });
+                }
+            }
+
+            return triggered;
+        });
+
+        if (!alertsToTrigger.length) {
+            return { success: true, message: 'No price alerts triggered' };
+        }
+
+        await step.run('send-alert-emails', async () => {
+            await Promise.all(alertsToTrigger.map((item) => sendPriceAlertEmail(item)));
+        });
+
+        return { success: true, message: `Sent ${alertsToTrigger.length} price alert email(s)` };
+    }
+);

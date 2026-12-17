@@ -179,3 +179,100 @@ export const searchStocks = cache(async (query?: string): Promise<StockWithWatch
   }
 });
 
+export async function getStockDetails(symbol: string) {
+  const cleanSymbol = symbol.trim().toUpperCase();
+  const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+  if (!token) {
+    return {
+      symbol: cleanSymbol,
+      company: cleanSymbol,
+      currentPrice: undefined,
+      changePercent: undefined,
+      marketCap: undefined,
+      peRatio: undefined,
+    };
+  }
+
+  try {
+    const [quote, profile, financials] = await Promise.all([
+      fetchJSON<QuoteData>(`${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(cleanSymbol)}&token=${token}`, 60).catch(() => null),
+      fetchJSON<ProfileData>(`${FINNHUB_BASE_URL}/stock/profile2?symbol=${encodeURIComponent(cleanSymbol)}&token=${token}`, 3600).catch(() => null),
+      fetchJSON<FinancialsData>(`${FINNHUB_BASE_URL}/stock/metric?symbol=${encodeURIComponent(cleanSymbol)}&metric=all&token=${token}`, 3600).catch(() => null),
+    ]);
+
+    const peValue =
+      financials?.metric?.peBasicExclExtraTTM ??
+      financials?.metric?.peTTM ??
+      financials?.metric?.peNormalizedAnnual;
+
+    return {
+      symbol: cleanSymbol,
+      company: profile?.name || cleanSymbol,
+      currentPrice: typeof quote?.c === 'number' && quote.c > 0 ? quote.c : undefined,
+      changePercent: typeof quote?.dp === 'number' ? quote.dp : undefined,
+      // Finnhub marketCapitalization is in millions
+      marketCap: typeof profile?.marketCapitalization === 'number' && profile.marketCapitalization > 0
+        ? profile.marketCapitalization * 1e6
+        : undefined,
+      peRatio: typeof peValue === 'number' && Number.isFinite(peValue) ? peValue.toFixed(2) : undefined,
+    };
+  } catch (err) {
+    console.error('getStockDetails error:', err);
+    return {
+      symbol: cleanSymbol,
+      company: cleanSymbol,
+      currentPrice: undefined,
+      changePercent: undefined,
+      marketCap: undefined,
+      peRatio: undefined,
+    };
+  }
+}
+
+export async function getTechnicalSummary(symbol: string) {
+  const cleanSymbol = symbol.trim().toUpperCase();
+  const token = process.env.FINNHUB_API_KEY ?? NEXT_PUBLIC_FINNHUB_API_KEY;
+  if (!token) return null;
+
+  try {
+    const [quote, recommendations, financials] = await Promise.all([
+      fetchJSON<{ c?: number; d?: number; dp?: number; h?: number; l?: number; o?: number; pc?: number }>(
+        `${FINNHUB_BASE_URL}/quote?symbol=${encodeURIComponent(cleanSymbol)}&token=${token}`,
+        60
+      ).catch(() => null),
+      fetchJSON<Array<{ period: string; strongBuy: number; buy: number; hold: number; sell: number; strongSell: number }>>(
+        `${FINNHUB_BASE_URL}/stock/recommendation?symbol=${encodeURIComponent(cleanSymbol)}&token=${token}`,
+        3600
+      ).catch(() => []),
+      fetchJSON<{ metric?: Record<string, number> }>(
+        `${FINNHUB_BASE_URL}/stock/metric?symbol=${encodeURIComponent(cleanSymbol)}&metric=all&token=${token}`,
+        3600
+      ).catch(() => null),
+    ]);
+
+    const latestRec = Array.isArray(recommendations) && recommendations.length > 0 ? recommendations[0] : null;
+    const m = financials?.metric ?? {};
+
+    return {
+      symbol: cleanSymbol,
+      currentPrice: typeof quote?.c === 'number' && quote.c > 0 ? quote.c : undefined,
+      changePercent: typeof quote?.dp === 'number' ? quote.dp : undefined,
+      dayLow: typeof quote?.l === 'number' && quote.l > 0 ? quote.l : undefined,
+      dayHigh: typeof quote?.h === 'number' && quote.h > 0 ? quote.h : undefined,
+      prevClose: typeof quote?.pc === 'number' && quote.pc > 0 ? quote.pc : undefined,
+      week52High: typeof m['52WeekHigh'] === 'number' ? m['52WeekHigh'] : undefined,
+      week52Low: typeof m['52WeekLow'] === 'number' ? m['52WeekLow'] : undefined,
+      beta: typeof m.beta === 'number' ? m.beta : undefined,
+      avgVol10D: typeof m['10DayAverageTradingVolume'] === 'number' ? m['10DayAverageTradingVolume'] : undefined,
+      return5D: typeof m['5DayPriceReturnDaily'] === 'number' ? m['5DayPriceReturnDaily'] : undefined,
+      return13W: typeof m['13WeekPriceReturnDaily'] === 'number' ? m['13WeekPriceReturnDaily'] : undefined,
+      return52W: typeof m['52WeekPriceReturnDaily'] === 'number' ? m['52WeekPriceReturnDaily'] : undefined,
+      returnYTD: typeof m['yearToDatePriceReturnDaily'] === 'number' ? m['yearToDatePriceReturnDaily'] : undefined,
+      recommendation: latestRec,
+    };
+  } catch (err) {
+    console.error('getTechnicalSummary error:', err);
+    return null;
+  }
+}
+
