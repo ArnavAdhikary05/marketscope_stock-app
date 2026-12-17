@@ -1,3 +1,4 @@
+import path from 'node:path';
 import nodemailer from 'nodemailer';
 import {
     WELCOME_EMAIL_TEMPLATE,
@@ -21,6 +22,18 @@ function assertEmailConfigured() {
     }
 }
 
+function getBaseUrl() {
+    return process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
+}
+
+function getLogoAttachment() {
+    return {
+        filename: 'logo.png',
+        path: path.join(process.cwd(), 'public', 'assets', 'images', 'logo.png'),
+        cid: 'marketscope-logo',
+    };
+}
+
 export const sendWelcomeEmail = async ({ email, name, intro }: WelcomeEmailData) => {
     assertEmailConfigured();
 
@@ -30,7 +43,8 @@ export const sendWelcomeEmail = async ({ email, name, intro }: WelcomeEmailData)
 
     const htmlTemplate = WELCOME_EMAIL_TEMPLATE
         .replaceAll('{{name}}', name)
-        .replaceAll('{{intro}}', formattedIntro);
+        .replaceAll('{{intro}}', formattedIntro)
+        .replaceAll('{{baseUrl}}', getBaseUrl());
 
     const mailOptions = {
         from: `"Market Scope" <${process.env.NODEMAILER_EMAIL}>`,
@@ -38,6 +52,14 @@ export const sendWelcomeEmail = async ({ email, name, intro }: WelcomeEmailData)
         subject: `Welcome to Market Scope - your stock market toolkit is ready!`,
         text: `Thanks for joining Market Scope, ${name}!`,
         html: htmlTemplate,
+        attachments: [
+            getLogoAttachment(),
+            {
+                filename: 'dashboard-preview.png',
+                path: path.join(process.cwd(), 'public', 'assets', 'images', 'dashboard-preview.png'),
+                cid: 'marketscope-dashboard-preview',
+            },
+        ],
     };
 
     await transporter.sendMail(mailOptions);
@@ -50,7 +72,8 @@ export const sendNewsSummaryEmail = async (
 
     const htmlTemplate = NEWS_SUMMARY_EMAIL_TEMPLATE
         .replaceAll('{{date}}', date)
-        .replaceAll('{{newsContent}}', newsContent);
+        .replaceAll('{{newsContent}}', newsContent)
+        .replaceAll('{{baseUrl}}', getBaseUrl());
 
     const mailOptions = {
         from: `"Market Scope News" <${process.env.NODEMAILER_EMAIL}>`,
@@ -58,6 +81,7 @@ export const sendNewsSummaryEmail = async (
         subject: `📈 Market News Summary Today - ${date}`,
         text: `Today's market news summary from Market Scope (${date})`,
         html: htmlTemplate,
+        attachments: [getLogoAttachment()],
     };
 
     await transporter.sendMail(mailOptions);
@@ -99,7 +123,8 @@ export const sendPriceAlertEmail = async ({
         .replaceAll('{{company}}', company)
         .replaceAll('{{currentPrice}}', formatPrice(currentPrice))
         .replaceAll('{{targetPrice}}', formatPrice(targetPrice))
-        .replaceAll('{{timestamp}}', timestamp);
+        .replaceAll('{{timestamp}}', timestamp)
+        .replaceAll('{{baseUrl}}', getBaseUrl());
 
     const directionLabel = alertType === 'upper' ? 'rose above' : 'dropped below';
 
@@ -109,5 +134,6 @@ export const sendPriceAlertEmail = async ({
         subject: `🔔 Price Alert: ${symbol} ${directionLabel} ${formatPrice(targetPrice)}`,
         text: `${symbol} (${company}) is now at ${formatPrice(currentPrice)}, which ${directionLabel} your target price of ${formatPrice(targetPrice)}.`,
         html: htmlTemplate,
+        attachments: [getLogoAttachment()],
     });
 };
